@@ -19,6 +19,17 @@ Use it to:
 
 encode-batch runs inside a distrobox (default name `encode`, set `ENCODE_BOX` to change it) with ffmpeg and ab-av1, and re-enters it when started on the host.
 
+Create the box with `--nvidia` for `--gpu nvidia`. It passes the host's NVIDIA driver libraries into the box: CUDA, NVENC for encoding and NVDEC for hardware decoding (`hwaccel=cuda`). Without it, nvenc fails to open. `--gpu amd` needs no flag: distrobox shares `/dev/dri`, and Mesa in the box provides VAAPI.
+
+```sh
+distrobox create --name encode --image archlinux:latest --nvidia
+distrobox enter encode -- sudo pacman -S --needed ffmpeg mesa
+# Install ab-av1 from the AUR (ab-av1) or from its release binary.
+distrobox enter encode -- nvidia-smi   # the NVIDIA GPU should be listed
+```
+
+Then link the script and run it:
+
 ```sh
 ln -s "$PWD/encode-batch" ~/.local/bin/encode-batch
 encode-batch --dry-run ~/Videos/Encode
