@@ -8,12 +8,18 @@ usage() {
 Usage: encode-batch [options] [DIR]
 
 Encode every video in DIR (default: ~/Videos/Encode) into DIR/out as MKV.
-Audio and subtitles are copied. Originals are never touched.
+All audio, subtitles, attachments, chapters and metadata are kept. MP4
+text subtitles are converted to SRT. Originals are never touched.
 
 Options:
-  -g, --gpu nvidia|cpu   hevc_nvenc on the NVIDIA GPU, or libsvtav1 on the CPU (default: nvidia)
+  -g, --gpu nvidia|amd|cpu
+                         hevc_nvenc on an NVIDIA GPU, hevc_vaapi on an AMD GPU, or libsvtav1
+                         on the CPU (default: nvidia)
   -v, --vmaf N           Minimum VMAF score (default: 95)
   -p, --percent N        Skip a file unless the encode is at most N% of its size (default: 80)
+  -a, --allow-larger     Never skip a file for its size, e.g. to make it playable in a browser
+  -w, --web              Prepare for browser streaming (HLS/DASH): a keyframe every 2 s, and
+                         audio that browsers can't play (WMA, AC-3, DTS, PCM...) becomes Opus
   -s, --samples N        Samples per CRF attempt, whatever the length (default: 3)
   -f, --force            Also encode HEVC, AV1 and VP9 sources of 1080p or less
   -r, --retry            Retry files that failed or were skipped before
@@ -23,7 +29,8 @@ Options:
 HEVC, AV1 and VP9 sources of 1080p or less are skipped: re-encoding them
 rarely saves space.
 
-Env: ENCODE_BOX names the distrobox (default: encode).
+Env: ENCODE_BOX names the distrobox (default: encode). ENCODE_VAAPI_DEVICE sets
+the render node for --gpu amd (default: the first AMD one, e.g. /dev/dri/renderD128).
 EOF
 }
 
@@ -38,6 +45,8 @@ vmaf=95
 percent=80
 samples=3
 retry=false
+allow_larger=false
+web=false
 force=false
 dry_run=false
 dir="$HOME/Videos/Encode"
@@ -56,6 +65,8 @@ while (($#)); do
         -v | --vmaf) need_value "$@"; vmaf=$2; shift 2 ;;
         -p | --percent) need_value "$@"; percent=$2; shift 2 ;;
         -s | --samples) need_value "$@"; samples=$2; shift 2 ;;
+        -a | --allow-larger) allow_larger=true; shift ;;
+        -w | --web) web=true; shift ;;
         -r | --retry) retry=true; shift ;;
         -f | --force) force=true; shift ;;
         -n | --dry-run) dry_run=true; shift ;;
@@ -65,7 +76,16 @@ while (($#)); do
     esac
 done
 
+# Scale only the main video. ab-av1's --vfilter applies to every video stream,
+# which fails on copied cover art. The VMAF reference gets the same scale.
 scale="scale=-2:'min(1080,ih)'"
+
+# ab-av1 needs some limit; 1000% means size never decides.
+if $allow_larger; then
+    percent=1000
+fi
+
+upload_filter=""
 
 case $gpu in
     nvidia)
@@ -76,11 +96,36 @@ case $gpu in
             --pix-format yuv420p10le
         )
         ;;
+    amd)
+        vaapi_device=${ENCODE_VAAPI_DEVICE:-}
+        if [[ -z $vaapi_device ]]; then
+            for node in /sys/class/drm/renderD*; do
+                if [[ $(cat "$node/device/vendor" 2>/dev/null) == 0x1002 ]]; then
+                    vaapi_device=/dev/dri/${node##*/}
+                    break
+                fi
+            done
+        fi
+        if [[ -z $vaapi_device ]]; then
+            echo "No AMD GPU found. Set ENCODE_VAAPI_DEVICE to its render node, e.g. /dev/dri/renderD128." >&2
+            exit 2
+        fi
+        # Decode on the CPU, so any source works (AMD can't decode VC-1 or WMV),
+        # then upload 10-bit frames to the GPU after scaling. AV1 on AMD is left
+        # out: Mesa pads 1080p AV1 frames to 1082 rows, which breaks VMAF.
+        encoder_args=(
+            -e hevc_vaapi
+            --enc-input hwaccel=none --enc-input hwaccel_output_format=none
+            --enc-input "init_hw_device=vaapi=amd:$vaapi_device"
+            --enc filter_hw_device=amd
+        )
+        upload_filter=",format=p010le,hwupload"
+        ;;
     cpu)
         encoder_args=(-e libsvtav1 --preset 6 --pix-format yuv420p10le)
         ;;
     *)
-        echo "Unknown --gpu: $gpu (use nvidia or cpu)" >&2
+        echo "Unknown --gpu: $gpu (use nvidia, amd or cpu)" >&2
         exit 2
         ;;
 esac
@@ -156,25 +201,77 @@ for src in "${files[@]}"; do
     fi
 
     # ab-av1 sizes samples and keyframes by avg_frame_rate. WMV remuxed to MKV
-    # can report 1000 fps there, which turns 20 s samples into 11 minutes.
-    # Scale both back using r_frame_rate.
+    # can report 1000 fps there, which turns 20 s samples into 11 minutes, so
+    # scale both back using r_frame_rate. --web sets keyframes every 2 s, so
+    # streaming segments (at least 6 s, cut on keyframes) stay close to 6 s.
+    # Keyframes are given in frames, rounded up, so an interval never falls
+    # just short of the segment target.
     fps_args=()
+    keyint_seconds=10
+    if $web; then
+        keyint_seconds=2
+    fi
     IFS=, read -r r_fps avg_fps _ < <(
         ffprobe -v error -select_streams v:0 \
             -show_entries stream=r_frame_rate,avg_frame_rate -of csv=p=0 "$src"
     ) || true
-    fps_fix=$(awk -v r="${r_fps:-0/0}" -v a="${avg_fps:-0/0}" 'BEGIN {
+    fps_plan=$(awk -v r="${r_fps:-0/0}" -v a="${avg_fps:-0/0}" -v k="$keyint_seconds" -v web="$web" 'BEGIN {
         split(r, x, "/"); split(a, y, "/")
-        if (x[1] > 0 && x[2] > 0 && y[1] > 0 && y[2] > 0) {
-            f = (y[1] / y[2]) / (x[1] / x[2])
-            if (f > 1.5) printf "%dms %d", 20000 / f, 10 * x[1] / x[2]
+        if (x[1] > 0 && x[2] > 0) {
+            rf = x[1] / x[2]
+            f = (y[1] > 0 && y[2] > 0) ? (y[1] / y[2]) / rf : 1
+            bad = f > 1.5
+            if (bad || web == "true") {
+                kf = int(k * rf)
+                if (kf < k * rf) kf++
+                printf "%dms %d %d", bad ? 20000 / f : 20000, kf, bad
+            }
         }
     }')
-    if [[ -n $fps_fix ]]; then
-        read -r sample_duration keyint <<<"$fps_fix"
-        fps_args=(--sample-duration "$sample_duration" --keyint "$keyint")
-        echo "Frame rate reported as $avg_fps, using $r_fps"
+    if [[ -n $fps_plan ]]; then
+        read -r sample_duration keyint bad_fps <<<"$fps_plan"
+        fps_args=(--keyint "$keyint")
+        if ((bad_fps)); then
+            fps_args+=(--sample-duration "$sample_duration")
+            echo "Frame rate reported as $avg_fps, using $r_fps"
+        fi
     fi
+
+    # Browsers play AAC, MP3, Opus and FLAC. Other audio becomes Opus in a pass
+    # after the encode: ab-av1 passes VAAPI quality as -q for every stream,
+    # which libopus refuses.
+    audio_args=()
+    if $web; then
+        audio_index=0
+        while IFS=, read -r audio_codec channels _; do
+            case $audio_codec in
+                aac | mp3 | opus | flac) ;;
+                *)
+                    audio_args+=(-c:a:$audio_index libopus)
+                    # libopus rejects layouts like 5.1(side), which AC-3 and DTS
+                    # decode to, so give it a standard layout for the channel count.
+                    case ${channels:-2} in
+                        1 | 2) audio_args+=(-b:a:$audio_index 128k) ;;
+                        6) audio_args+=(-b:a:$audio_index 256k -filter:a:$audio_index aformat=channel_layouts=5.1) ;;
+                        8) audio_args+=(-b:a:$audio_index 320k -filter:a:$audio_index aformat=channel_layouts=7.1) ;;
+                        *) audio_args+=(-b:a:$audio_index 128k -filter:a:$audio_index aformat=channel_layouts=stereo) ;;
+                    esac
+                    ;;
+            esac
+            audio_index=$((audio_index + 1))
+        done < <(ffprobe -v error -select_streams a -show_entries stream=codec_name,channels -of csv=p=0 "$src")
+    fi
+
+    # ab-av1 copies every stream, chapter and tag. MKV can't hold MP4 text
+    # subtitles (mov_text), so convert those to SRT instead of failing.
+    sub_args=()
+    sub_index=0
+    while IFS=, read -r sub_codec _; do
+        if [[ $sub_codec == mov_text ]]; then
+            sub_args+=(--enc "c:s:$sub_index=srt")
+        fi
+        sub_index=$((sub_index + 1))
+    done < <(ffprobe -v error -select_streams s -show_entries stream=codec_name -of csv=p=0 "$src")
 
     echo
     echo "==> $name ($gpu)"
@@ -184,13 +281,28 @@ for src in "${files[@]}"; do
         -i "$src" -o "$out" \
         "${encoder_args[@]}" \
         "${fps_args[@]}" \
-        --vfilter "$scale" \
+        "${sub_args[@]}" \
+        --enc default_mode=passthrough \
+        --enc "filter:v:0=$scale$upload_filter" \
+        --reference-vfilter "$scale" \
         --min-vmaf "$vmaf" \
         --max-encoded-percent "$percent" \
         --samples "$samples" \
         --verify \
         --fail-fast \
         --temp-dir "$tmp_dir" || rc=$?
+
+    if ((rc == 0)) && [[ -e $out ]] && ((${#audio_args[@]})); then
+        audio_tmp="$tmp_dir/audio.mkv"
+        if ffmpeg -v error -nostdin -xerror -y -i "$out" -map 0 -c copy "${audio_args[@]}" \
+            -default_mode passthrough "$audio_tmp"; then
+            mv -f "$audio_tmp" "$out"
+        else
+            echo "Audio conversion failed; removing $out" >&2
+            rm -f "$out" "$audio_tmp"
+            rc=1
+        fi
+    fi
 
     if ((rc == 0)) && [[ -e $out ]]; then
         grep -vFx -- "$src" "$failed" >"$failed.new" || true
