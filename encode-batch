@@ -12,7 +12,9 @@ All audio, subtitles, attachments, chapters and metadata are kept. MP4
 text subtitles are converted to SRT. Originals are never touched.
 
 Options:
-  -g, --gpu nvidia|cpu   hevc_nvenc on the NVIDIA GPU, or libsvtav1 on the CPU (default: nvidia)
+  -g, --gpu nvidia|amd|cpu
+                         hevc_nvenc on an NVIDIA GPU, hevc_vaapi on an AMD GPU, or libsvtav1
+                         on the CPU (default: nvidia)
   -v, --vmaf N           Minimum VMAF score (default: 95)
   -p, --percent N        Skip a file unless the encode is at most N% of its size (default: 80)
   -a, --allow-larger     Never skip a file for its size, e.g. to make it playable in a browser
@@ -27,7 +29,8 @@ Options:
 HEVC, AV1 and VP9 sources of 1080p or less are skipped: re-encoding them
 rarely saves space.
 
-Env: ENCODE_BOX names the distrobox (default: encode).
+Env: ENCODE_BOX names the distrobox (default: encode). ENCODE_VAAPI_DEVICE sets
+the render node for --gpu amd (default: the first AMD one, e.g. /dev/dri/renderD128).
 EOF
 }
 
@@ -82,6 +85,8 @@ if $allow_larger; then
     percent=1000
 fi
 
+upload_filter=""
+
 case $gpu in
     nvidia)
         encoder_args=(
@@ -91,11 +96,36 @@ case $gpu in
             --pix-format yuv420p10le
         )
         ;;
+    amd)
+        vaapi_device=${ENCODE_VAAPI_DEVICE:-}
+        if [[ -z $vaapi_device ]]; then
+            for node in /sys/class/drm/renderD*; do
+                if [[ $(cat "$node/device/vendor" 2>/dev/null) == 0x1002 ]]; then
+                    vaapi_device=/dev/dri/${node##*/}
+                    break
+                fi
+            done
+        fi
+        if [[ -z $vaapi_device ]]; then
+            echo "No AMD GPU found. Set ENCODE_VAAPI_DEVICE to its render node, e.g. /dev/dri/renderD128." >&2
+            exit 2
+        fi
+        # Decode on the CPU, so any source works (AMD can't decode VC-1 or WMV),
+        # then upload 10-bit frames to the GPU after scaling. AV1 on AMD is left
+        # out: Mesa pads 1080p AV1 frames to 1082 rows, which breaks VMAF.
+        encoder_args=(
+            -e hevc_vaapi
+            --enc-input hwaccel=none --enc-input hwaccel_output_format=none
+            --enc-input "init_hw_device=vaapi=amd:$vaapi_device"
+            --enc filter_hw_device=amd
+        )
+        upload_filter=",format=p010le,hwupload"
+        ;;
     cpu)
         encoder_args=(-e libsvtav1 --preset 6 --pix-format yuv420p10le)
         ;;
     *)
-        echo "Unknown --gpu: $gpu (use nvidia or cpu)" >&2
+        echo "Unknown --gpu: $gpu (use nvidia, amd or cpu)" >&2
         exit 2
         ;;
 esac
@@ -207,7 +237,9 @@ for src in "${files[@]}"; do
         fi
     fi
 
-    # Browsers play AAC, MP3, Opus and FLAC. Re-encode other audio to Opus.
+    # Browsers play AAC, MP3, Opus and FLAC. Other audio becomes Opus in a pass
+    # after the encode: ab-av1 passes VAAPI quality as -q for every stream,
+    # which libopus refuses.
     audio_args=()
     if $web; then
         audio_index=0
@@ -215,14 +247,14 @@ for src in "${files[@]}"; do
             case $audio_codec in
                 aac | mp3 | opus | flac) ;;
                 *)
-                    audio_args+=(--enc "c:a:$audio_index=libopus")
+                    audio_args+=(-c:a:$audio_index libopus)
                     # libopus rejects layouts like 5.1(side), which AC-3 and DTS
                     # decode to, so give it a standard layout for the channel count.
                     case ${channels:-2} in
-                        1 | 2) audio_args+=(--enc "b:a:$audio_index=128k") ;;
-                        6) audio_args+=(--enc "b:a:$audio_index=256k" --enc "filter:a:$audio_index=aformat=channel_layouts=5.1") ;;
-                        8) audio_args+=(--enc "b:a:$audio_index=320k" --enc "filter:a:$audio_index=aformat=channel_layouts=7.1") ;;
-                        *) audio_args+=(--enc "b:a:$audio_index=128k" --enc "filter:a:$audio_index=aformat=channel_layouts=stereo") ;;
+                        1 | 2) audio_args+=(-b:a:$audio_index 128k) ;;
+                        6) audio_args+=(-b:a:$audio_index 256k -filter:a:$audio_index aformat=channel_layouts=5.1) ;;
+                        8) audio_args+=(-b:a:$audio_index 320k -filter:a:$audio_index aformat=channel_layouts=7.1) ;;
+                        *) audio_args+=(-b:a:$audio_index 128k -filter:a:$audio_index aformat=channel_layouts=stereo) ;;
                     esac
                     ;;
             esac
@@ -250,9 +282,8 @@ for src in "${files[@]}"; do
         "${encoder_args[@]}" \
         "${fps_args[@]}" \
         "${sub_args[@]}" \
-        "${audio_args[@]}" \
         --enc default_mode=passthrough \
-        --enc "filter:v:0=$scale" \
+        --enc "filter:v:0=$scale$upload_filter" \
         --reference-vfilter "$scale" \
         --min-vmaf "$vmaf" \
         --max-encoded-percent "$percent" \
@@ -260,6 +291,18 @@ for src in "${files[@]}"; do
         --verify \
         --fail-fast \
         --temp-dir "$tmp_dir" || rc=$?
+
+    if ((rc == 0)) && [[ -e $out ]] && ((${#audio_args[@]})); then
+        audio_tmp="$tmp_dir/audio.mkv"
+        if ffmpeg -v error -nostdin -xerror -y -i "$out" -map 0 -c copy "${audio_args[@]}" \
+            -default_mode passthrough "$audio_tmp"; then
+            mv -f "$audio_tmp" "$out"
+        else
+            echo "Audio conversion failed; removing $out" >&2
+            rm -f "$out" "$audio_tmp"
+            rc=1
+        fi
+    fi
 
     if ((rc == 0)) && [[ -e $out ]]; then
         grep -vFx -- "$src" "$failed" >"$failed.new" || true
