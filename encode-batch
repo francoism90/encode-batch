@@ -162,6 +162,23 @@ human() { numfmt --to=iec --suffix=B -- "$1"; }
 
 log_line() { printf '%s\t%s\n' "$(date '+%F %T')" "$*" | tee -a "$log"; }
 
+# Run a command through script(1) and record its output in $1. A pipe would
+# hide ab-av1's progress bars, which only show on a terminal. script runs the
+# command with $SHELL, so force bash for the %q quoting.
+run_recorded() {
+    local record=$1
+    shift
+    SHELL=/bin/bash script -qefc "$(printf '%q ' "$@")" "$record"
+}
+
+# Print the first error in a recording on one line, or its last line.
+fail_reason() {
+    local lines
+    lines=$(sed 's/\x1b\[[0-9;?]*[[:alpha:]]//g; s/\r$//; s/.*\r//' "$1" | grep -v '^Script \(started\|done\) on' | grep -v '^[[:space:]]*$')
+    { grep -m1 -A4 '^Error' <<<"$lines" || tail -n1 <<<"$lines"; } |
+        sed 's/^[[:space:]]*//' | paste -sd'|' | sed 's/|/ | /g' | cut -c1-300
+}
+
 # Count sources per name, so clip.mp4 and clip.mkv don't both map to clip.mkv.
 declare -A name_count=()
 for src in "${files[@]}"; do
@@ -255,15 +272,19 @@ for src in "${files[@]}"; do
             case $audio_codec in
                 aac | mp3 | opus | flac) ;;
                 *)
-                    audio_args+=("-c:a:$audio_index" libopus)
-                    # libopus rejects layouts like 5.1(side), which AC-3 and DTS
+                    # aresample=async=1 makes the timestamps continuous. WMA and other
+                    # sources can step back a tick, which the MKV muxer rejects.
+                    # libopus also rejects layouts like 5.1(side), which AC-3 and DTS
                     # decode to, so give it a standard layout for the channel count.
+                    audio_filter="aresample=async=1"
                     case ${channels:-2} in
-                        1 | 2) audio_args+=("-b:a:$audio_index" 128k) ;;
-                        6) audio_args+=("-b:a:$audio_index" 256k "-filter:a:$audio_index" aformat=channel_layouts=5.1) ;;
-                        8) audio_args+=("-b:a:$audio_index" 320k "-filter:a:$audio_index" aformat=channel_layouts=7.1) ;;
-                        *) audio_args+=("-b:a:$audio_index" 128k "-filter:a:$audio_index" aformat=channel_layouts=stereo) ;;
+                        1 | 2) bitrate=128k ;;
+                        6) bitrate=256k audio_filter+=",aformat=channel_layouts=5.1" ;;
+                        8) bitrate=320k audio_filter+=",aformat=channel_layouts=7.1" ;;
+                        *) bitrate=128k audio_filter+=",aformat=channel_layouts=stereo" ;;
                     esac
+                    audio_args+=("-c:a:$audio_index" libopus "-b:a:$audio_index" "$bitrate"
+                        "-filter:a:$audio_index" "$audio_filter")
                     ;;
             esac
             audio_index=$((audio_index + 1))
@@ -285,7 +306,8 @@ for src in "${files[@]}"; do
     echo "==> $name ($gpu)"
 
     rc=0
-    ab-av1 auto-encode \
+    record="$tmp_dir/ab-av1.log"
+    run_recorded "$record" ab-av1 auto-encode \
         -i "$src" -o "$out" \
         "${encoder_args[@]}" \
         "${fps_args[@]}" \
@@ -300,13 +322,28 @@ for src in "${files[@]}"; do
         --fail-fast \
         --temp-dir "$tmp_dir" || rc=$?
 
+    # script puts the terminal in raw mode, so Ctrl+C reaches only ab-av1.
+    if ((rc > 128)); then
+        rm -f "$out"
+        echo
+        echo "Interrupted." >&2
+        exit 130
+    fi
+
+    reason=""
+    if ((rc != 0)); then
+        reason=$(fail_reason "$record")
+    fi
+
     if ((rc == 0)) && [[ -e $out ]] && ((${#audio_args[@]})); then
         audio_tmp="$tmp_dir/audio.mkv"
         if ffmpeg -v error -nostdin -xerror -y -i "$out" -map 0 -c copy "${audio_args[@]}" \
-            -default_mode passthrough "$audio_tmp"; then
+            -default_mode passthrough "$audio_tmp" 2>"$tmp_dir/audio.err"; then
             mv -f "$audio_tmp" "$out"
         else
+            cat "$tmp_dir/audio.err" >&2
             echo "Audio conversion failed; removing $out" >&2
+            reason="audio conversion failed: $(tail -n1 "$tmp_dir/audio.err")"
             rm -f "$out" "$audio_tmp"
             rc=1
         fi
@@ -326,7 +363,7 @@ for src in "${files[@]}"; do
         done_count=$((done_count + 1))
     else
         grep -Fxq -- "$src" "$failed" || echo "$src" >>"$failed"
-        log_line "skip" "$name" "exit $rc (no CRF reached VMAF $vmaf at most $percent% of the size, or an error)"
+        log_line "skip" "$name" "exit $rc: ${reason:-no CRF reached VMAF $vmaf at most $percent% of the size, or an error}"
         fail_count=$((fail_count + 1))
     fi
 done
