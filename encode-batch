@@ -247,14 +247,14 @@ for src in "${files[@]}"; do
             case $audio_codec in
                 aac | mp3 | opus | flac) ;;
                 *)
-                    audio_args+=(-c:a:$audio_index libopus)
+                    audio_args+=("-c:a:$audio_index" libopus)
                     # libopus rejects layouts like 5.1(side), which AC-3 and DTS
                     # decode to, so give it a standard layout for the channel count.
                     case ${channels:-2} in
-                        1 | 2) audio_args+=(-b:a:$audio_index 128k) ;;
-                        6) audio_args+=(-b:a:$audio_index 256k -filter:a:$audio_index aformat=channel_layouts=5.1) ;;
-                        8) audio_args+=(-b:a:$audio_index 320k -filter:a:$audio_index aformat=channel_layouts=7.1) ;;
-                        *) audio_args+=(-b:a:$audio_index 128k -filter:a:$audio_index aformat=channel_layouts=stereo) ;;
+                        1 | 2) audio_args+=("-b:a:$audio_index" 128k) ;;
+                        6) audio_args+=("-b:a:$audio_index" 256k "-filter:a:$audio_index" aformat=channel_layouts=5.1) ;;
+                        8) audio_args+=("-b:a:$audio_index" 320k "-filter:a:$audio_index" aformat=channel_layouts=7.1) ;;
+                        *) audio_args+=("-b:a:$audio_index" 128k "-filter:a:$audio_index" aformat=channel_layouts=stereo) ;;
                     esac
                     ;;
             esac
