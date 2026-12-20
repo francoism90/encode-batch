@@ -11,3 +11,7 @@ encode-batch ~/Videos/Encode
 ```
 
 Output goes to `DIR/out`, the log to `DIR/encode.log`. Run `encode-batch --help` for all options.
+
+## Agent skills
+
+`.claude/skills/` holds two skills for coding agents: `ab-av1-encoding` (project notes for debugging encodes) and `ffmpeg` (general command recipes, copied from [n0an/ffmpeg-skill](https://github.com/n0an/ffmpeg-skill)).
