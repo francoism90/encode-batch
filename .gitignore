@@ -1,0 +1,3 @@
+node_modules/
+# Installed by `pnpm skills` from the pinned ffmpeg-skill package.
+.claude/skills/ffmpeg-skill/

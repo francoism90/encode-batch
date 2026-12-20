@@ -14,4 +14,13 @@ Output goes to `DIR/out`, the log to `DIR/encode.log`. Run `encode-batch --help`
 
 ## Agent skills
 
-`.claude/skills/` holds two skills for coding agents: `ab-av1-encoding` (project notes for debugging encodes) and `ffmpeg` (general command recipes, copied from [n0an/ffmpeg-skill](https://github.com/n0an/ffmpeg-skill)).
+`.claude/skills/` holds skills for coding agents:
+
+- `ab-av1-encoding`: project notes for debugging encodes.
+- `ffmpeg`: general command recipes, copied from [n0an/ffmpeg-skill](https://github.com/n0an/ffmpeg-skill).
+- `ffmpeg-skill`: local editing tools from [kajisho5/ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill), pinned in `package.json`. Install or refresh it with:
+
+```sh
+pnpm install
+pnpm skills
+```
