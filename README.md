@@ -1,0 +1,13 @@
+# encode-batch
+
+Encode every video in a folder with [ab-av1](https://github.com/alexheretic/ab-av1) to a VMAF target, at most 1080p. Uses `hevc_nvenc` on an NVIDIA GPU, or `libsvtav1` on the CPU.
+
+Runs inside a distrobox (default name `encode`) with ffmpeg and ab-av1, and re-enters it when started on the host.
+
+```sh
+ln -s "$PWD/encode-batch" ~/.local/bin/encode-batch
+encode-batch --dry-run ~/Videos/Encode
+encode-batch ~/Videos/Encode
+```
+
+Output goes to `DIR/out`, the log to `DIR/encode.log`. Run `encode-batch --help` for all options.
