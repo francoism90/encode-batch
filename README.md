@@ -16,7 +16,8 @@ Output goes to `DIR/out`, the log to `DIR/encode.log`. Run `encode-batch --help`
 
 `.claude/skills/` holds skills for coding agents:
 
-- `ab-av1-encoding`: project notes for debugging encodes.
+- `ab-av1`: ab-av1 0.12 commands, flags, encoders, JSON output and troubleshooting, with a `probe.sh` input check.
+- `ab-av1-encoding`: how encode-batch works and how to test changes to it.
 - `ffmpeg`: general command recipes, copied from [n0an/ffmpeg-skill](https://github.com/n0an/ffmpeg-skill).
 - `ffmpeg-skill`: local editing tools from [kajisho5/ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill), pinned in `package.json`. Install or refresh it with:
 
