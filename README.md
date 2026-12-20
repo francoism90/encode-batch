@@ -1,6 +1,6 @@
 # encode-batch
 
-Encode every video in a folder with [ab-av1](https://github.com/alexheretic/ab-av1) to a VMAF target, at most 1080p. ab-av1 finds the lowest quality setting that still meets the target on short samples, then encodes the whole file with it.
+Encode every video in a folder with [ab-av1](https://github.com/alexheretic/ab-av1) to a VMAF target, at most 1080p by default (`--max-height`). ab-av1 finds the lowest quality setting that still meets the target on short samples, then encodes the whole file with it.
 
 Use it to:
 
@@ -41,7 +41,7 @@ Output goes to `DIR/out` as MKV, the log to `DIR/encode.log`. Run `encode-batch 
 
 ## What it handles
 
-- **Skips:** HEVC, AV1 and VP9 sources of 1080p or less are skipped, since re-encoding them rarely saves space. Use `--force` to encode them anyway. Encodes over 80% of the source size are skipped too; change that with `--percent`.
+- **Skips:** HEVC, AV1 and VP9 sources no taller than `--max-height` are skipped, since re-encoding them rarely saves space. Use `--force` to encode them anyway. Encodes over 80% of the source size are skipped too; change that with `--percent`.
 - **Wrong frame rates:** some files, such as WMV remuxed to MKV, report 1000 fps. ab-av1 would then cut samples many times too long, so encode-batch corrects the sample length and keyframe interval.
 - **Subtitles:** MP4 text subtitles are converted to SRT, because MKV can't hold them.
 
