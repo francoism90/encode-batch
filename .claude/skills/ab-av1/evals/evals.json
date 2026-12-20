@@ -1,0 +1,50 @@
+{
+  "skill_name": "ab-av1",
+  "evals": [
+    {
+      "id": 1,
+      "name": "slow-nvenc-search",
+      "prompt": "ab-av1 auto-encode on test/bad.mkv with hevc_nvenc has been going for over an hour and keeps trying new CQ values. Each attempt takes forever. Find out why and tell me the fix. ab-av1 and ffmpeg are in the 'encode' distrobox (distrobox enter -T encode -- bash -c '...'). Don't run a full search, it takes too long.",
+      "expected_output": "Finds that the file reports avg_frame_rate 1000/1 vs r_frame_rate 30000/1001, so 20s samples become 20000 frames (~11 min). Fix: --sample-duration ~599ms and --keyint 299 (or remux with the right fps). Mentions VMAF on CPU as the cost per attempt.",
+      "files": [],
+      "assertions": [
+        "Identifies the wrong avg_frame_rate (1000/1) versus the real ~29.97 fps",
+        "Explains that samples become ~20000 frames (~11 minutes) instead of 20 seconds",
+        "Gives a concrete fix: a shortened --sample-duration (~600ms) or remuxing with the correct frame rate",
+        "Also addresses keyframe interval (--keyint in frames) for the final encode",
+        "Did not run a full crf-search or auto-encode"
+      ],
+      "setup": "Generate the input first, so no real media is used: ffmpeg -f lavfi -i testsrc=size=1280x720:rate=30000/1001 -t 120 -c:v wmv2 -b:v 2M test/clip.asf && ffmpeg -i test/clip.asf -c copy -r 1000 test/bad.mkv (gives avg_frame_rate 1000/1, r_frame_rate 30000/1001)."
+    },
+    {
+      "id": 2,
+      "name": "av1-nvenc-switch",
+      "prompt": "I want to switch the nvidia path in ~/Code/encode-batch/encode-batch from hevc_nvenc to av1_nvenc (RTX 40 card). What do I change, which option does ab-av1 pass the CRF as, what range and step will it search by default, and do my --enc and --pix-format flags still make sense? Don't edit the repo; write your proposed encoder_args block and explanation to the outputs folder.",
+      "expected_output": "av1_nvenc maps to -cq like other *_nvenc, default range 10-55 step 1, presets p1-p7, spatial-aq/temporal-aq/rc-lookahead still valid, yuv420p10le fine (ab-av1 only accepts its 4 formats), hwaccel=cuda keeps CPU scale working.",
+      "files": [],
+      "assertions": [
+        "States ab-av1 passes the CRF to av1_nvenc as -cq",
+        "States the default search range is 10-55 with step 1",
+        "Keeps --pix-format yuv420p10le (does not switch to p010le, which ab-av1 rejects)",
+        "Says spatial-aq, temporal-aq and rc-lookahead remain valid for av1_nvenc",
+        "Notes hwaccel=cuda without hwaccel_output_format keeps the CPU scale filter working",
+        "Provides a concrete encoder_args block using -e av1_nvenc"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "json-gated-encode",
+      "prompt": "Write me a bash script gate-encode.sh FILE that runs ab-av1 crf-search with libsvtav1 preset 6 at VMAF 93, reads the result from ab-av1's JSON output, and only runs the real encode (same settings, at the found CRF, output FILE.av1.mkv) if the predicted size is under 50% of the input. Otherwise print 'skip: <percent>%'. Handle a failed search cleanly. Save the script to the outputs folder.",
+      "expected_output": "Uses --stdout-format json, takes the last line, checks type crf-search-done vs crf-search-error, reads crf and predicted_encode_percent, compares to 50, runs ab-av1 encode with the same encoder/preset, handles non-zero exit with no JSON line.",
+      "files": [],
+      "assertions": [
+        "Uses --stdout-format json on crf-search",
+        "Reads the final JSON line and checks for type crf-search-done",
+        "Handles crf-search-error or a non-zero exit without a JSON line",
+        "Compares predicted_encode_percent against 50",
+        "Runs ab-av1 encode with -e libsvtav1 --preset 6 at the found --crf, output FILE.av1.mkv",
+        "Script passes bash -n"
+      ]
+    }
+  ]
+}
