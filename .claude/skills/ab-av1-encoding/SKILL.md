@@ -14,7 +14,8 @@ For work on encode-batch, run ab-av1, ffmpeg and ffprobe directly. The ffmpeg-sk
 
 ## What the script does
 
-- **Encoder setup:** `-g nvidia` uses hevc_nvenc at preset p6 with spatial and temporal AQ and CUDA decode. `-g cpu` uses libsvtav1 at preset 6. Both encode 10-bit and scale down to at most 1080p.
+- **Encoder setup:** `-g nvidia` uses hevc_nvenc at preset p6 with spatial and temporal AQ and CUDA decode. `-g amd` uses hevc_vaapi on the first AMD render node (or `ENCODE_VAAPI_DEVICE`), with CPU decode and `hwupload`. `-g cpu` uses libsvtav1 at preset 6. All encode 10-bit and scale down to at most 1080p.
+- **Web mode:** `-w` sets a keyframe every 2 s (in frames, rounded up) for HLS/DASH players such as stry, which cut segments of at least 6 s on keyframes. After the encode, an ffmpeg pass turns audio other than AAC, MP3, Opus and FLAC into Opus.
 - **Skips:** HEVC, AV1 and VP9 sources of 1080p or less are skipped unless `--force` is set. Failed files are listed in `DIR/.encode-failed` and skipped unless `--retry` is set.
 - **Frame rate:** when `avg_frame_rate` is over 1.5× `r_frame_rate`, it passes a scaled `--sample-duration` and `--keyint` in frames. See "Samples are far too long" in the ab-av1 troubleshooting reference.
 - **Output names:** go to `DIR/out/NAME.mkv`. When two sources share a name (`clip.mp4`, `clip.mkv`), the extension is kept: `clip.mp4.mkv`.

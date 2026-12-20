@@ -40,6 +40,12 @@ For libsvtav1, ffmpeg's `-crf` stops at 63. ab-av1 handles values above 63 itsel
 
 **QSV / VAAPI / Vulkan.** VAAPI and Vulkan encoders get `-hwaccel` and `-hwaccel_output_format` input defaults, so `--vfilter` needs hardware filters (for example `scale_vaapi`) or the defaults turned off with `none`.
 
+VAAPI notes, tested on an AMD Radeon 780M with Mesa 26.3:
+- To accept any source, decode on the CPU and upload after filtering: `--enc-input hwaccel=none --enc-input hwaccel_output_format=none --enc-input init_hw_device=vaapi=amd:/dev/dri/renderD128 --enc filter_hw_device=amd --enc filter:v:0=scale=...,format=p010le,hwupload`. Leave out `--pix-format`: the upload sets the format, and p010le gives 10-bit (HEVC Main 10).
+- On a machine with two GPUs, pick the render node by vendor: `/sys/class/drm/renderD*/device/vendor` is `0x1002` for AMD, `0x10de` for NVIDIA, `0x8086` for Intel.
+- The CRF becomes `-q N` with no stream specifier, so it applies to every output stream. libopus then refuses ("Quality-based encoding not supported"). Convert audio in a separate ffmpeg pass after the encode.
+- `av1_vaapi` on this Mesa pads frames whose size isn't a multiple of 16: 1080p decodes as 1082 rows, which breaks VMAF ("Error reinitializing filters"). `hevc_vaapi` is fine.
+
 **hevc_videotoolbox.** macOS only. A higher value means higher quality, which ab-av1 handles by default.
 
 ## Choosing
