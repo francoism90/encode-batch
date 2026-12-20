@@ -42,12 +42,20 @@ force=false
 dry_run=false
 dir="$HOME/Videos/Encode"
 
+need_value() {
+    if (($# < 2)) || [[ $2 == -* ]]; then
+        echo "$1 needs a value." >&2
+        usage >&2
+        exit 2
+    fi
+}
+
 while (($#)); do
     case $1 in
-        -g | --gpu) gpu=$2; shift 2 ;;
-        -v | --vmaf) vmaf=$2; shift 2 ;;
-        -p | --percent) percent=$2; shift 2 ;;
-        -s | --samples) samples=$2; shift 2 ;;
+        -g | --gpu) need_value "$@"; gpu=$2; shift 2 ;;
+        -v | --vmaf) need_value "$@"; vmaf=$2; shift 2 ;;
+        -p | --percent) need_value "$@"; percent=$2; shift 2 ;;
+        -s | --samples) need_value "$@"; samples=$2; shift 2 ;;
         -r | --retry) retry=true; shift ;;
         -f | --force) force=true; shift ;;
         -n | --dry-run) dry_run=true; shift ;;
@@ -78,13 +86,15 @@ case $gpu in
 esac
 
 out_dir="$dir/out"
-tmp_dir="/tmp"
 log="$dir/encode.log"
 failed="$dir/.encode-failed"
 
-mkdir -p "$out_dir" "$tmp_dir"
+mkdir -p "$out_dir"
 touch "$failed"
 
+# Samples go in a private temp dir that is removed on exit, also after Ctrl+C.
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/encode-batch.XXXXXX")
+trap 'rm -rf "$tmp_dir"' EXIT
 trap 'echo; echo "Interrupted." >&2; exit 130' INT
 
 shopt -s nullglob nocaseglob
@@ -95,15 +105,25 @@ if ((${#files[@]} == 0)); then
     exit 0
 fi
 
-human() { numfmt --to=iec --suffix=B "$1"; }
+human() { numfmt --to=iec --suffix=B -- "$1"; }
 
 log_line() { printf '%s\t%s\n' "$(date '+%F %T')" "$*" | tee -a "$log"; }
+
+# Count sources per name, so clip.mp4 and clip.mkv don't both map to clip.mkv.
+declare -A name_count=()
+for src in "${files[@]}"; do
+    name=$(basename "${src%.*}")
+    name_count[$name]=$((${name_count[$name]:-0} + 1))
+done
 
 done_count=0
 fail_count=0
 
 for src in "${files[@]}"; do
     name=$(basename "${src%.*}")
+    if ((${name_count[$name]} > 1)); then
+        name="$name.${src##*.}"
+    fi
     out="$out_dir/$name.mkv"
 
     if [[ -e $out ]]; then
@@ -115,7 +135,8 @@ for src in "${files[@]}"; do
     fi
 
     if ! $force; then
-        IFS=, read -r codec height < <(
+        # The third field catches a trailing comma that some files produce.
+        IFS=, read -r codec height _ < <(
             ffprobe -v error -select_streams v:0 \
                 -show_entries stream=codec_name,height -of csv=p=0 "$src"
         ) || true
@@ -138,9 +159,9 @@ for src in "${files[@]}"; do
     # can report 1000 fps there, which turns 20 s samples into 11 minutes.
     # Scale both back using r_frame_rate.
     fps_args=()
-    read -r r_fps avg_fps < <(
+    IFS=, read -r r_fps avg_fps _ < <(
         ffprobe -v error -select_streams v:0 \
-            -show_entries stream=r_frame_rate,avg_frame_rate -of csv=p=0:s=' ' "$src"
+            -show_entries stream=r_frame_rate,avg_frame_rate -of csv=p=0 "$src"
     ) || true
     fps_fix=$(awk -v r="${r_fps:-0/0}" -v a="${avg_fps:-0/0}" 'BEGIN {
         split(r, x, "/"); split(a, y, "/")
@@ -168,6 +189,7 @@ for src in "${files[@]}"; do
         --max-encoded-percent "$percent" \
         --samples "$samples" \
         --verify \
+        --fail-fast \
         --temp-dir "$tmp_dir" || rc=$?
 
     if ((rc == 0)) && [[ -e $out ]]; then
@@ -175,7 +197,12 @@ for src in "${files[@]}"; do
         mv "$failed.new" "$failed"
         in_size=$(stat -c %s "$src")
         out_size=$(stat -c %s "$out")
-        log_line "done" "$name" "$(human "$in_size") -> $(human "$out_size")" "saved $(human $((in_size - out_size)))"
+        if ((out_size <= in_size)); then
+            change="saved $(human $((in_size - out_size)))"
+        else
+            change="grew $(human $((out_size - in_size)))"
+        fi
+        log_line "done" "$name" "$(human "$in_size") -> $(human "$out_size")" "$change"
         done_count=$((done_count + 1))
     else
         grep -Fxq -- "$src" "$failed" || echo "$src" >>"$failed"
@@ -183,8 +210,6 @@ for src in "${files[@]}"; do
         fail_count=$((fail_count + 1))
     fi
 done
-
-rmdir "$tmp_dir" 2>/dev/null || true
 
 if ! $dry_run; then
     echo
