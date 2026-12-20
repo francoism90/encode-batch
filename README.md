@@ -33,3 +33,19 @@ Output goes to `DIR/out` as MKV, the log to `DIR/encode.log`. Run `encode-batch 
 - **Skips:** HEVC, AV1 and VP9 sources of 1080p or less are skipped, since re-encoding them rarely saves space. Use `--force` to encode them anyway. Encodes over 80% of the source size are skipped too; change that with `--percent`.
 - **Wrong frame rates:** some files, such as WMV remuxed to MKV, report 1000 fps. ab-av1 would then cut samples many times too long, so encode-batch corrects the sample length and keyframe interval.
 - **Subtitles:** MP4 text subtitles are converted to SRT, because MKV can't hold them.
+
+## Agent skills
+
+`AGENTS.md` has the rules for coding agents working on this repo. `.claude/skills/` holds their skills:
+
+- `ab-av1`: ab-av1 0.12 commands, flags, encoders, JSON output and troubleshooting, with a `probe.sh` input check.
+- `ab-av1-encoding`: how encode-batch works and how to test changes to it.
+- `ffmpeg`: general command recipes, copied from [n0an/ffmpeg-skill](https://github.com/n0an/ffmpeg-skill).
+- `ffmpeg-skill`: local editing tools from [kajisho5/ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill), pinned in `package.json`. Install or refresh it with:
+
+```sh
+pnpm install
+pnpm skills
+```
+
+`ffmpeg-skill` is optional third-party code; `pnpm skills` downloads and runs it. encode-batch itself needs only ab-av1 and ffmpeg.

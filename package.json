@@ -1,0 +1,12 @@
+{
+  "name": "encode-batch",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "scripts": {
+    "skills": "ffmpeg-skill --project && ffmpeg-skill doctor"
+  },
+  "devDependencies": {
+    "ffmpeg-skill": "4.40.43"
+  }
+}
