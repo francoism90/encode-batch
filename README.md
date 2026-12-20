@@ -24,7 +24,10 @@ Create the box with `--nvidia` for `--gpu nvidia`. It passes the host's NVIDIA d
 ```sh
 distrobox create --name encode --image archlinux:latest --nvidia
 distrobox enter encode -- sudo pacman -S --needed ffmpeg mesa
-# Install ab-av1 from the AUR (ab-av1) or from its release binary.
+# Install ab-av1 from the AUR with an AUR helper such as paru; paru -Syu keeps it on the latest release.
+distrobox enter encode -- paru -S ab-av1
+# Or, without an AUR helper, install the release binary (update it by hand).
+distrobox enter encode -- bash -c 'curl -L https://github.com/alexheretic/ab-av1/releases/download/v0.12.0/ab-av1-v0.12.0-x86_64-unknown-linux-musl.tar.zst | sudo tar --zstd -xf - -C /usr/local/bin ab-av1'
 distrobox enter encode -- nvidia-smi   # the NVIDIA GPU should be listed
 ```
 
