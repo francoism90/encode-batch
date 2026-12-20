@@ -12,9 +12,9 @@ All audio, subtitles, attachments, chapters and metadata are kept. MP4
 text subtitles are converted to SRT. Originals are never touched.
 
 Options:
-  -g, --gpu nvidia|amd|cpu
-                         hevc_nvenc on an NVIDIA GPU, hevc_vaapi on an AMD GPU, or libsvtav1
-                         on the CPU (default: nvidia)
+  -g, --gpu cpu|nvidia|amd
+                         libsvtav1 on the CPU (default), or hevc_nvenc on an NVIDIA GPU or
+                         hevc_vaapi on an AMD GPU: much faster, but larger files
   -v, --vmaf N           Minimum VMAF score (default: 95)
   -m, --max-height N     Scale taller videos down to N lines, e.g. 720 or 2160 (default: 1080)
   -p, --percent N        Skip a file unless the encode is at most N% of its size (default: 80)
@@ -41,7 +41,7 @@ if [[ ! -f /run/.containerenv ]]; then
     exec distrobox enter "${tty_flag[@]}" "${ENCODE_BOX:-encode}" -- bash "$(realpath "$0")" "$@"
 fi
 
-gpu=nvidia
+gpu=cpu
 vmaf=95
 max_height=1080
 percent=80
@@ -133,7 +133,7 @@ case $gpu in
         encoder_args=(-e libsvtav1 --preset 6 --pix-format yuv420p10le)
         ;;
     *)
-        echo "Unknown --gpu: $gpu (use nvidia, amd or cpu)" >&2
+        echo "Unknown --gpu: $gpu (use cpu, nvidia or amd)" >&2
         exit 2
         ;;
 esac
